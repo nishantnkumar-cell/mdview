@@ -122,6 +122,13 @@ struct MarkdownView {
     editor: Entity<EditorState>,
     menu_bar: Entity<AppMenuBar>,
     focus_handle: gpui_kit::FocusHandle,
+    /// Scroll handles must outlive a single render: gpui stores a tracked
+    /// div's scroll offset inside the handle, so a fresh handle per render
+    /// resets the position to zero every frame (scrollbar shows a range but
+    /// wheel scrolling appears dead). The editor avoids this by keeping its
+    /// scroll state in the persistent EditorState entity.
+    read_scroll_handle: ScrollHandle,
+    preview_scroll_handle: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -150,6 +157,8 @@ impl MarkdownView {
             editor,
             menu_bar,
             focus_handle,
+            read_scroll_handle: ScrollHandle::default(),
+            preview_scroll_handle: ScrollHandle::default(),
             _subscriptions: Vec::new(),
         };
         this._subscriptions.push(cx.subscribe_in(
@@ -477,7 +486,12 @@ impl Render for MarkdownView {
         } else {
             match self.mode {
                 Mode::Read => {
-                    read_mode(&self.source, self.preview_font.as_deref()).into_any_element()
+                    read_mode(
+                        &self.source,
+                        self.preview_font.as_deref(),
+                        &self.read_scroll_handle,
+                    )
+                    .into_any_element()
                 }
                 Mode::Edit => edit_mode(window, cx, self).into_any_element(),
             }
@@ -545,14 +559,17 @@ fn empty_state(cx: &mut Context<MarkdownView>) -> impl IntoElement {
         )
 }
 
-fn read_mode(source: &str, preview_font: Option<&str>) -> impl IntoElement {
+fn read_mode(
+    source: &str,
+    preview_font: Option<&str>,
+    scroll_handle: &ScrollHandle,
+) -> impl IntoElement {
     let mut preview = TextView::markdown("md-preview", source.to_string());
     if let Some(font) = preview_font {
         preview = preview.font_family(font.to_string());
     }
     // Plain overflow divs scroll but never draw a scrollbar; gpui-base's
     // Scrollbar is an explicit element bound to the handle via track_scroll.
-    let scroll_handle = ScrollHandle::default();
     div()
         .flex()
         .flex_col()
@@ -561,6 +578,8 @@ fn read_mode(source: &str, preview_font: Option<&str>) -> impl IntoElement {
         .child(
             div()
                 .relative()
+                .flex()
+                .flex_col()
                 .flex_1()
                 // min_h_0: without it the flex child grows to content height
                 // instead of overflowing, and wheel scrolling does nothing.
@@ -569,7 +588,8 @@ fn read_mode(source: &str, preview_font: Option<&str>) -> impl IntoElement {
                 .child(
                     div()
                         .id("read-scroll")
-                        .size_full()
+                        .flex_1()
+                        .min_h_0()
                         .overflow_y_scroll()
                         .p_6()
                         .track_scroll(&scroll_handle)
@@ -579,7 +599,7 @@ fn read_mode(source: &str, preview_font: Option<&str>) -> impl IntoElement {
                     div()
                         .absolute()
                         .inset_0()
-                        .child(Scrollbar::vertical(&scroll_handle).viewport_from_layout()),
+                        .child(Scrollbar::vertical(scroll_handle).viewport_from_layout()),
                 ),
         )
 }
@@ -589,7 +609,7 @@ fn edit_mode(
     cx: &mut Context<MarkdownView>,
     this: &mut MarkdownView,
 ) -> impl IntoElement {
-    let preview_scroll_handle = ScrollHandle::default();
+    let preview_scroll_handle = this.preview_scroll_handle.clone();
     // `h_full` overrides the multiline default (`h_auto`), so the editor
     // fills the whole pane instead of sizing to its content.
     // `appearance(false)` drops the input-style box (bg + border + rounding)
@@ -641,13 +661,16 @@ fn edit_mode(
                         .child(
                             div()
                                 .relative()
+                                .flex()
+                                .flex_col()
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_hidden()
                                 .child(
                                     div()
                                         .id("preview-scroll")
-                                        .size_full()
+                                        .flex_1()
+                                        .min_h_0()
                                         .overflow_y_scroll()
                                         .p_4()
                                         .track_scroll(&preview_scroll_handle)
