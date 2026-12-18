@@ -40,19 +40,20 @@ Last commit: `7f6a19e` (builds clean, 0 warnings). Resume point at the bottom.
 
 ## Open items (pick up here)
 
-1. **Markdown images don't render**: `![alt](data:image/png;base64,...)` shows
-   nothing in the preview, while HTML `<img src="data:...">` DOES render.
-   Suspects: gpui-base `text/node.rs:3044 image_source()` /
-   `text/utils.rs:49 data_url_image()` / how ImageNode lays out inside
-   TextView. Test file section 5 vs section 12 in `docs/full-spec.md`.
+1. ~~Markdown images don't render~~ — RESOLVED as a false alarm: the earlier
+   "failure" captures simply had no window mapped on screen (recurring
+   KWin glitch). With a verified capture, `![alt](data:image/png;base64,...)`
+   renders fine (part2c: yellow 707 / blue 2239 px; also `/tmp/img.md`).
+   ALWAYS confirm the window is on screen before trusting a screenshot:
+   retry loop checking for toolbar rows `(245,245,245)`, up to ~24s.
 2. **Preview wheel scrolling** — root cause found and fixed in `7f6a19e`:
    gpui stores a `track_scroll`'d div's offset INSIDE the ScrollHandle, so a
    fresh `ScrollHandle::default()` per render reset position to zero every
    frame (scrollbar showed a range, wheel dead). Handles now live in
    `MarkdownView` (created once in `new()`), like the editor's persistent
-   EditorState. Awaiting user wheel test in read + edit mode.
-3. Verify scrollbar visibility and the status bar in EDIT mode (last
-   edit-mode capture showed only window-edge rows, inconclusive).
+   EditorState. User confirmed scrolling + scrollbars now work.
+3. Verify the status bar in EDIT mode (last edit-mode capture showed only
+   window-edge rows, inconclusive — possibly another unmapped-window glitch).
 4. Re-confirm font picker click-selection after the entity-hoist fix.
 5. Optional: README update for toolbar / Preview Font / scrolling.
 
@@ -80,8 +81,9 @@ Last commit: `7f6a19e` (builds clean, 0 warnings). Resume point at the bottom.
 - Screenshot loop: `spectacle -b -n -m screen -o /tmp/shot.png` (2560x1440,
   1.5x scale). Window x≈128–2431; titlebar y42–91; toolbar y93–152
   `(245,245,245)`; border `(229,229,229)`; body from y154; status ~y1356.
-- `pkill -f "[m]dview /tmp/x.md$"` — ALWAYS anchor with `$`, unanchored
-  patterns match the invoking shell and kill your own command (exit 143).
+- `pkill -f "[m]dview /tmp/x.md$"` — ALWAYS anchor with `$`; even a trailing
+  space (`[m]dview `) matches the invoking shell's own command line and kills
+  your command (exit 143). Happened twice.
 - Launch: `(setsid nohup ./target/release/mdview FILE >/tmp/mdview.log 2>&1
   </dev/null & disown)`; wait ~7s before capturing. Exit 124 = timeout no
   panic; 143 = SIGTERM.
