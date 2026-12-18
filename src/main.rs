@@ -6,20 +6,26 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{
     actions, px, App, AppContext as _, Context, Entity, Focusable, InteractiveElement as _,
     IntoElement, KeyBinding, Menu, MenuItem, ParentElement as _, PathPromptOptions, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, TitleBar, WindowExt,
     button::{Button, ButtonVariants as _},
     global_state::GlobalState,
-    input::{Editor, EditorState, InputEvent},
+    input::{Editor, EditorState, Input, InputEvent, InputState},
     menu::AppMenuBar,
     notification::Notification,
     resizable::{h_resizable, resizable_panel},
+    scroll::Scrollbar,
     text::TextView,
 };
 
-actions!(mdview, [Open, Save, SaveAs, Quit, ToggleEdit, IncreaseFont, DecreaseFont, ResetFont, About]);
+actions!(mdview, [
+    Open, Save, SaveAs, Quit, ToggleEdit, IncreaseFont, DecreaseFont, ResetFont, About,
+    PreviewFont
+]);
 
 const DEFAULT_FONT_SIZE: f32 = 14.0;
 const MIN_FONT_SIZE: f32 = 8.0;
@@ -29,7 +35,7 @@ fn main() {
     let initial_path: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             install_menus(cx);
@@ -79,6 +85,8 @@ fn install_menus(cx: &mut App) {
             .items([
                 MenuItem::action("Toggle Edit Mode", ToggleEdit),
                 MenuItem::separator(),
+                MenuItem::action("Preview Font...", PreviewFont),
+                MenuItem::separator(),
                 MenuItem::action("Increase Source Font", IncreaseFont),
                 MenuItem::action("Decrease Source Font", DecreaseFont),
                 MenuItem::action("Reset Font Size", ResetFont),
@@ -110,6 +118,7 @@ struct MarkdownView {
     source: String,
     dirty: bool,
     font_size: f32,
+    preview_font: Option<String>,
     editor: Entity<EditorState>,
     menu_bar: Entity<AppMenuBar>,
     focus_handle: gpui_kit::FocusHandle,
@@ -137,6 +146,7 @@ impl MarkdownView {
             source: String::new(),
             dirty: false,
             font_size: load_font_size().unwrap_or(DEFAULT_FONT_SIZE),
+            preview_font: load_preview_font(),
             editor,
             menu_bar,
             focus_handle,
@@ -156,6 +166,7 @@ impl MarkdownView {
         if let Some(path) = initial_path {
             this.load_file(&path, window, cx);
         }
+
         this
     }
 
@@ -323,6 +334,118 @@ impl MarkdownView {
                 .child("A cross-platform Markdown viewer and editor built with gpui-kit.")
         });
     }
+
+    fn set_preview_font(
+        &mut self,
+        font: Option<String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_font = font;
+        save_preview_font(self.preview_font.as_deref());
+        cx.notify();
+    }
+
+    fn on_preview_font(
+        &mut self,
+        _: &PreviewFont,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = cx.entity().downgrade();
+        let current = self.preview_font.clone();
+        // Create the picker once: the builder below runs again on every frame
+        // while the dialog is open, so creating the entity inside it would
+        // reset the search input and re-subscribe each time.
+        let picker = cx.new(|cx| FontPicker::new(window, cx, current.clone(), target.clone()));
+        window.open_dialog(cx, move |dialog, _window, _cx| {
+            dialog.title("Preview Font").child(picker.clone())
+        });
+    }
+
+    fn toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().border;
+        let bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(border)
+            .bg(cx.theme().muted);
+
+        let mut bar = bar
+            .child(
+                Button::new("tb-open")
+                    .icon(IconName::FolderOpen)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+            )
+            .child(
+                Button::new("tb-save")
+                    .icon(IconName::Save)
+                    .on_click(cx.listener(|this, _, window, cx| this.on_save(&Save, window, cx))),
+            )
+            .child(div().w(px(1.)).h(px(20.)).mx_1().bg(border));
+
+        match self.mode {
+            Mode::Read => {
+                bar = bar.child(
+                    Button::new("tb-edit")
+                        .icon(IconName::SquarePen)
+                        .label("Edit")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_edit(&ToggleEdit, window, cx);
+                        })),
+                );
+            }
+            Mode::Edit => {
+                bar = bar
+                    .child(
+                        Button::new("tb-font-dec")
+                            .icon(IconName::Minus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.change_font_size(-1.);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{:.0}pt", self.font_size)),
+                    )
+                    .child(
+                        Button::new("tb-font-inc")
+                            .icon(IconName::Plus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.change_font_size(1.);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("tb-cancel")
+                            .icon(IconName::X)
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.exit_edit_mode(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tb-save-primary")
+                            .primary()
+                            .icon(IconName::Save)
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_save(&Save, window, cx);
+                            })),
+                    );
+            }
+        }
+        bar
+    }
 }
 
 impl Render for MarkdownView {
@@ -347,11 +470,15 @@ impl Render for MarkdownView {
             .items_center()
             .child(self.menu_bar.clone());
 
+        let toolbar = self.toolbar(window, cx);
+
         let body: gpui_kit::AnyElement = if !has_file {
             empty_state(cx).into_any_element()
         } else {
             match self.mode {
-                Mode::Read => read_mode(&self.source).into_any_element(),
+                Mode::Read => {
+                    read_mode(&self.source, self.preview_font.as_deref()).into_any_element()
+                }
                 Mode::Edit => edit_mode(window, cx, self).into_any_element(),
             }
         };
@@ -363,9 +490,23 @@ impl Render for MarkdownView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus_handle)
-            .child(TitleBar::new().child(menu_bar))
-            .child(div().flex().flex_col().flex_1().overflow_hidden().child(body))
-            .child(status_bar(window, cx, self));
+            // The TitleBar must stay wrapped in a plain div: as a direct
+            // child of the root flex column it collapses the status bar.
+            // flex_shrink_0 keeps every fixed region (titlebar, toolbar,
+            // status bar) at its natural height when the window is resized;
+            // only the body flexes.
+            .child(div().flex_none().child(TitleBar::new().child(menu_bar)))
+            .child(div().flex_none().child(toolbar))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(div().flex().flex_col().flex_1().min_h_0().overflow_hidden().child(body))
+                    .child(div().flex_none().child(status_bar(cx, self))),
+            );
 
         let root = bind_action!(root, cx, Open, on_open);
         let root = bind_action!(root, cx, Save, on_save);
@@ -375,6 +516,7 @@ impl Render for MarkdownView {
         let root = bind_action!(root, cx, IncreaseFont, on_increase_font);
         let root = bind_action!(root, cx, DecreaseFont, on_decrease_font);
         let root = bind_action!(root, cx, ResetFont, on_reset_font);
+        let root = bind_action!(root, cx, PreviewFont, on_preview_font);
         let root = bind_action!(root, cx, About, on_about);
         root
     }
@@ -403,7 +545,14 @@ fn empty_state(cx: &mut Context<MarkdownView>) -> impl IntoElement {
         )
 }
 
-fn read_mode(source: &str) -> impl IntoElement {
+fn read_mode(source: &str, preview_font: Option<&str>) -> impl IntoElement {
+    let mut preview = TextView::markdown("md-preview", source.to_string());
+    if let Some(font) = preview_font {
+        preview = preview.font_family(font.to_string());
+    }
+    // Plain overflow divs scroll but never draw a scrollbar; gpui-base's
+    // Scrollbar is an explicit element bound to the handle via track_scroll.
+    let scroll_handle = ScrollHandle::default();
     div()
         .flex()
         .flex_col()
@@ -411,11 +560,27 @@ fn read_mode(source: &str) -> impl IntoElement {
         .overflow_hidden()
         .child(
             div()
-                .id("read-scroll")
+                .relative()
                 .flex_1()
-                .overflow_y_scroll()
-                .p_6()
-                .child(TextView::markdown("md-preview", source.to_string())),
+                // min_h_0: without it the flex child grows to content height
+                // instead of overflowing, and wheel scrolling does nothing.
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("read-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .p_6()
+                        .track_scroll(&scroll_handle)
+                        .child(preview),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(Scrollbar::vertical(&scroll_handle).viewport_from_layout()),
+                ),
         )
 }
 
@@ -424,12 +589,38 @@ fn edit_mode(
     cx: &mut Context<MarkdownView>,
     this: &mut MarkdownView,
 ) -> impl IntoElement {
-    let editor_view = Editor::new(&this.editor).text_size(px(this.font_size));
+    let preview_scroll_handle = ScrollHandle::default();
+    // `h_full` overrides the multiline default (`h_auto`), so the editor
+    // fills the whole pane instead of sizing to its content.
+    // `appearance(false)` drops the input-style box (bg + border + rounding)
+    // so the source pane stays flat white, matching the preview pane.
+    let editor_view = Editor::new(&this.editor)
+        .text_size(px(this.font_size))
+        .h_full()
+        .appearance(false);
+    let mut preview = TextView::markdown("md-preview", this.source.clone());
+    if let Some(font) = this.preview_font.as_deref() {
+        preview = preview.font_family(font.to_string());
+    }
     h_resizable("md-split")
         .child(
             resizable_panel()
                 .size(px(480.))
-                .child(div().size_full().overflow_hidden().child(editor_view)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Source"),
+                        )
+                        .child(div().flex_1().overflow_hidden().child(editor_view)),
+                ),
         )
         .child(
             resizable_panel()
@@ -449,24 +640,34 @@ fn edit_mode(
                         )
                         .child(
                             div()
-                                .id("preview-scroll")
+                                .relative()
                                 .flex_1()
-                                .overflow_y_scroll()
-                                .p_4()
-                                .child(TextView::markdown(
-                                    "md-preview",
-                                    this.source.clone(),
-                                )),
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id("preview-scroll")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .p_4()
+                                        .track_scroll(&preview_scroll_handle)
+                                        .child(preview),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .child(
+                                            Scrollbar::vertical(&preview_scroll_handle)
+                                                .viewport_from_layout(),
+                                        ),
+                                ),
                         ),
                 ),
         )
 }
 
-fn status_bar(
-    window: &mut Window,
-    cx: &mut Context<MarkdownView>,
-    this: &mut MarkdownView,
-) -> impl IntoElement {
+fn status_bar(cx: &mut Context<MarkdownView>, this: &mut MarkdownView) -> impl IntoElement {
     let has_file = this.path.is_some() || !this.source.is_empty();
     let left = if has_file {
         let name = this
@@ -480,93 +681,132 @@ fn status_bar(
         "Ready".to_string()
     };
 
-    let mut right: Vec<gpui_kit::AnyElement> = Vec::new();
-    if has_file {
-        match this.mode {
-            Mode::Read => right.push(
-                Button::new("edit")
-                    .primary()
-                    .label("Edit")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.enter_edit_mode(window, cx);
-                    }))
-                    .into_any_element(),
-            ),
-            Mode::Edit => {
-                right.push(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Source font:"),
-                        )
-                        .child(
-                            Button::new("font-down")
-                                .label("A-")
-                                .tooltip("Decrease source font size")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.change_font_size(-1.0);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .w(px(48.))
-                                .text_center()
-                                .child(format!("{}pt", this.font_size as i32)),
-                        )
-                        .child(
-                            Button::new("font-up")
-                                .label("A+")
-                                .tooltip("Increase source font size")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.change_font_size(1.0);
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
-                );
-                right.push(
-                    Button::new("cancel")
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.exit_edit_mode(window, cx);
-                        }))
-                        .into_any_element(),
-                );
-                right.push(
-                    Button::new("save")
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.save(window, cx);
-                        }))
-                        .into_any_element(),
-                );
-            }
-        }
-    }
-
-    let _ = window;
+    // Informational strip only - every control lives in the toolbar or the
+    // menus, so buttons here would just replicate them.
     div()
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
         .px_3()
         .py_2()
-        .border_t_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_color(cx.theme().muted_foreground)
                 .child(left),
         )
-        .children(right)
+}
+
+struct FontPicker {
+    query: Entity<InputState>,
+    all_fonts: Vec<String>,
+    current: Option<String>,
+    target: WeakEntity<MarkdownView>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FontPicker {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        current: Option<String>,
+        target: WeakEntity<MarkdownView>,
+    ) -> Self {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search fonts..."));
+        let all_fonts = cx.text_system().all_font_names();
+        let mut this = Self {
+            query,
+            all_fonts,
+            current,
+            target,
+            _subscriptions: Vec::new(),
+        };
+        this._subscriptions.push(cx.subscribe_in(
+            &this.query,
+            window,
+            |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        this
+    }
+}
+
+impl Render for FontPicker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.query.read(cx).value().to_lowercase();
+        let filtered: Vec<String> = if query.is_empty() {
+            self.all_fonts.clone()
+        } else {
+            self.all_fonts
+                .iter()
+                .filter(|f| f.to_lowercase().contains(&query))
+                .cloned()
+                .collect()
+        };
+        let current = self.current.clone();
+        let target = self.target.clone();
+
+        let mut list = div()
+            .id("font-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(font_row(
+                "System default".to_string(),
+                None,
+                current.is_none(),
+                target.clone(),
+                cx,
+            ));
+        for font in filtered {
+            let selected = current.as_deref() == Some(font.as_str());
+            list = list.child(font_row(font.clone(), Some(font), selected, target.clone(), cx));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(460.))
+            .h(px(520.))
+            .child(Input::new(&self.query))
+            .child(list)
+    }
+}
+
+fn font_row(
+    label: String,
+    value: Option<String>,
+    selected: bool,
+    target: WeakEntity<MarkdownView>,
+    cx: &mut Context<FontPicker>,
+) -> impl IntoElement {
+    let mut row = div()
+        .id(label.clone())
+        .flex()
+        .items_center()
+        .px_3()
+        .py_2()
+        .cursor_pointer()
+        .child(label);
+    if selected {
+        row = row
+            .bg(cx.theme().accent)
+            .text_color(cx.theme().accent_foreground);
+    }
+    row.on_click(move |_, window, cx| {
+        if let Some(view) = target.upgrade() {
+            view.update(cx, |v, cx| v.set_preview_font(value.clone(), window, cx));
+        }
+        window.close_dialog(cx);
+    })
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -585,5 +825,29 @@ fn load_font_size() -> Option<f32> {
 fn save_font_size(size: f32) {
     if let Some(path) = config_path() {
         let _ = std::fs::write(path, size.to_string());
+    }
+}
+
+fn preview_font_path() -> Option<PathBuf> {
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        Some(PathBuf::from(home).join(".mdview-preview-font"))
+    } else {
+        None
+    }
+}
+
+fn load_preview_font() -> Option<String> {
+    let text = std::fs::read_to_string(preview_font_path()?).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed == "default" {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn save_preview_font(font: Option<&str>) {
+    if let Some(path) = preview_font_path() {
+        let _ = std::fs::write(path, font.unwrap_or("default"));
     }
 }
