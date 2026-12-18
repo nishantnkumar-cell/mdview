@@ -1,6 +1,6 @@
 # mdview — session handoff
 
-Last commit: `1a79cde` (builds clean, 0 warnings). Resume point at the bottom.
+Last commit: `7f6a19e` (builds clean, 0 warnings). Resume point at the bottom.
 
 ## Fixed and verified this session
 
@@ -45,13 +45,26 @@ Last commit: `1a79cde` (builds clean, 0 warnings). Resume point at the bottom.
    Suspects: gpui-base `text/node.rs:3044 image_source()` /
    `text/utils.rs:49 data_url_image()` / how ImageNode lays out inside
    TextView. Test file section 5 vs section 12 in `docs/full-spec.md`.
-2. Verify scrollbars actually appear (user test) and the status bar in EDIT
-   mode (last edit-mode capture showed only window-edge rows, inconclusive).
-3. Re-confirm font picker click-selection after the entity-hoist fix.
-4. Optional: README update for toolbar / Preview Font / scrolling.
+2. **Preview wheel scrolling** — root cause found and fixed in `7f6a19e`:
+   gpui stores a `track_scroll`'d div's offset INSIDE the ScrollHandle, so a
+   fresh `ScrollHandle::default()` per render reset position to zero every
+   frame (scrollbar showed a range, wheel dead). Handles now live in
+   `MarkdownView` (created once in `new()`), like the editor's persistent
+   EditorState. Awaiting user wheel test in read + edit mode.
+3. Verify scrollbar visibility and the status bar in EDIT mode (last
+   edit-mode capture showed only window-edge rows, inconclusive).
+4. Re-confirm font picker click-selection after the entity-hoist fix.
+5. Optional: README update for toolbar / Preview Font / scrolling.
 
 ## Hard-won facts (do not re-derive)
 
+- Scrollable divs: `.flex_1().min_h_0().overflow_y_scroll()` (min_h_0 is
+  mandatory or the child grows to content height), plus a persistent
+  `ScrollHandle` (store it in view state, NEVER create per render) +
+  `Scrollbar::vertical(&handle).viewport_from_layout()` inside an
+  `div().absolute().inset_0()` overlay sibling. `Scrollbar::vertical` takes
+  `&H where H: ScrollbarHandle + Clone` — pass a reference to the owned
+  handle, not a double reference.
 - gpui-kit = `gpui-component` + `gpui-base` + `gpui`; use
   `gpui_kit::assets::AllAssets` (default `Assets` lacks save/x/square-pen).
 - Never call `window.open_dialog` inside `View::new` (panics at
