@@ -44,6 +44,16 @@ cargo run -- file.md # open a file directly
 
 Font size preference is stored in `~/.mdview-font-size`.
 
+## Platform compatibility
+
+- **Linux**: built and run-tested (Wayland/X11 via gpui).
+- **Windows**: `cargo check --target x86_64-pc-windows-msvc` passes; config
+  paths fall back to `%USERPROFILE%`, both Ctrl and Cmd shortcuts are bound,
+  and CRLF line endings are handled by the Markdown parser.
+- **macOS**: code-audited (Cmd shortcuts bound, no Unix-only APIs); building
+  requires a Mac or CI runner because gpui's Metal shader build step needs
+  `xcrun`, which is unavailable when cross-compiling from Linux.
+
 ## Security
 
 `cargo audit` reports no vulnerabilities (804 dependencies). Five transitive

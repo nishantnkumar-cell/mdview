@@ -90,6 +90,17 @@ Last commit: `7f6a19e` (builds clean, 0 warnings). Resume point at the bottom.
 - No image viewing on this model: analyze screenshots with PIL only.
 - No synthetic input (no xdotool/ydotool); user must test wheel/clicks.
 
+## Platform compatibility audit (done)
+
+- Linux: built + run-tested. Windows: `cargo check --target
+  x86_64-pc-windows-msvc` clean; `HOME`->`USERPROFILE` fallback in config
+  paths; cmd+ctrl keybindings both registered; CRLF handled upstream by the
+  markdown parser (markdown.rs:518/888).
+- macOS: cross-check from Linux FAILS inside gpui_platform_apple's build.rs
+  (`xcrun` Metal shader stitching, build.rs:204/229) - environmental, not our
+  code; no runtime_shaders passthrough feature in gpui-kit. Needs a real Mac
+  or CI to build. App code itself is platform-clean (no cfg(unix)/os APIs).
+
 ## Scratch (safe to delete)
 
 `/tmp/spec_part{1,2,4}.md`, `/tmp/spec_noblank.md`, `/tmp/main_backup.rs`
